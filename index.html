@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <meta charset="UTF-8">
+    <title>Raytracer FPS</title>
+    <style>
+        body {
+            margin: 0;
+            background: #000;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            font-family: Arial, sans-serif;
+        }
+        
+        canvas {
+            border: 1px solid #333;
+        }
+        
+        .info {
+            position: absolute;
+            top: 10px;
+            left: 10px;
+            color: white;
+            font-size: 12px;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="canvas" width="800" height="600"></canvas>
+    <div class="info">
+        WASD: Move | Arrow Keys: Turn | F: Fire Hitscan | Find and Destroy 5 Targets!
+    </div>
+
+    <script>
+        // Constants
+        const canvas = document.getElementById('canvas');
+        const ctx = canvas.getContext('2d');
+        const WIDTH = 800;
+        const HEIGHT = 600;
+        const FOV = Math.PI / 3;
+
+        // Game map
+        const MAP = [
+            [1,1,1,1,1,1,1,1,1,1],
+            [1,0,0,0,0,0,0,0,0,1],
+            [1,0,1,0,0,0,0,1,0,1],
+            [1,0,0,0,0,0,0,0,0,1],
+            [1,0,0,0,1,1,0,0,0,1],
+            [1,0,0,0,1,1,0,0,0,1],
+            [1,0,0,0,0,0,0,0,0,1],
+            [1,0,1,0,0,0,0,1,0,1],
+            [1,0,0,0,0,0,0,0,0,1],
+            [1,1,1,1,1,1,1,1,1,1]
+        ];
+
+        // Player
+        const player = {
+            x: 1.5,
+            y: 1.5,
+            angle: 0
+        };
+
+        // Input
+        const keys = {};
+
+        // Gun variables
+        let gunSway = 0;
+        let walkTime = 0;
+        let firing = false;
+
+        // 5 stationary targets positioned around the map
+        const targets = [
+            { x: 3.5, y: 3.5, alive: true, health: 3 }, // Top-left area
+            { x: 6.5, y: 3.5, alive: true, health: 3 }, // Top-right area
+            { x: 5.0, y: 5.0, alive: true, health: 3 }, // Center
+            { x: 3.5, y: 7.5, alive: true, health: 3 }, // Bottom-left area
+            { x: 6.5, y: 7.5, alive: true, health: 3 }  // Bottom-right area
+        ];
+
+        // Gun images
+        const gunImg = new Image();
+        const gun2Img = new Image();
+        let gunLoaded = false;
+        let gun2Loaded = false;
+
+        gunImg.src = 'gun.png';
+        gun2Img.src = 'gun2.png';
+        
+        gunImg.onload = () => gunLoaded = true;
+        gun2Img.onload = () => gun2Loaded = true;
+        gunImg.onerror = () => console.log('gun.png not found - using fallback');
+        gun2Img.onerror = () => console.log('gun2.png not found - using fallback');
+
+        // Check if position is wall
+        function isWall(x, y) {
+            const mx = Math.floor(x);
+            const my = Math.floor(y);
+            if (mx < 0 || mx >= 10 || my < 0 || my >= 10) return true;
+            return MAP[my][mx] === 1;
+        }
+
+        // Cast ray
+        function castRay(x, y, angle) {
+            const dx = Math.cos(angle);
+            const dy = Math.sin(angle);
+            let rayX = x;
+            let rayY = y;
+            let distance = 0;
+
+            while (distance < 20) {
+                rayX += dx * 0.02;
+                rayY += dy * 0.02;
+                distance += 0.02;
+
+                if (isWall(rayX, rayY)) {
+                    const hitX = rayX - dx * 0.02;
+                    const hitY = rayY - dy * 0.02;
+                    const wallX = Math.floor(rayX);
+                    const wallY = Math.floor(rayY);
+                    const prevWallX = Math.floor(hitX);
+                    const prevWallY = Math.floor(hitY);
+                    
+                    let textureX;
+                    let isVertical = false;
+                    
+                    if (wallX !== prevWallX) {
+                        isVertical = true;
+                        textureX = hitY - Math.floor(hitY);
+                    } else {
+                        textureX = hitX - Math.floor(hitX);
+                    }
+                    
+                    return { distance, textureX, isVertical };
+                }
+            }
+            return { distance: 20, textureX: 0, isVertical: false };
+        }
+
+        // Brick texture
+        function getBrickTexture(textureX, textureY) {
+            const brickWidth = 0.2;
+            const brickHeight = 0.12;
+            const row = Math.floor(textureY / brickHeight);
+            const adjustedX = (row % 2 === 0) ? textureX : textureX + brickWidth / 2;
+            const xInBrick = (adjustedX % brickWidth) / brickWidth;
+            const yInBrick = (textureY % brickHeight) / brickHeight;
+            const mortarThickness = 0.06;
+            
+            if (xInBrick < mortarThickness || xInBrick > (1 - mortarThickness) ||
+                yInBrick < mortarThickness || yInBrick > (1 - mortarThickness)) {
+                return 0.25; // Mortar
+            } else {
+                const variation = Math.sin(textureX * 50) * Math.sin(textureY * 30) * 0.1;
+                return 0.85 + variation; // Brick
+            }
+        }
+
+        // Update
+        function update() {
+            // Rotation
+            if (keys['ArrowLeft']) player.angle -= 0.02;
+            if (keys['ArrowRight']) player.angle += 0.02;
+
+            // Movement
+            const speed = 0.03;
+            let newX = player.x;
+            let newY = player.y;
+            let moving = false;
+
+            if (keys['KeyW']) {
+                newX += Math.cos(player.angle) * speed;
+                newY += Math.sin(player.angle) * speed;
+                moving = true;
+            }
+            if (keys['KeyS']) {
+                newX -= Math.cos(player.angle) * speed;
+                newY -= Math.sin(player.angle) * speed;
+                moving = true;
+            }
+            if (keys['KeyA']) {
+                newX += Math.cos(player.angle - Math.PI/2) * speed;
+                newY += Math.sin(player.angle - Math.PI/2) * speed;
+                moving = true;
+            }
+            if (keys['KeyD']) {
+                newX += Math.cos(player.angle + Math.PI/2) * speed;
+                newY += Math.sin(player.angle + Math.PI/2) * speed;
+                moving = true;
+            }
+
+            // Gun sway
+            if (moving) {
+                walkTime += 0.2;
+                gunSway = Math.sin(walkTime) * 5;
+            } else {
+                gunSway *= 0.9;
+                if (Math.abs(gunSway) < 0.1) {
+                    gunSway = 0;
+                    walkTime = 0;
+                }
+            }
+
+            // Firing - Wolfenstein hitscan style
+            if (keys['KeyF'] && !firing) {
+                firing = true;
+                
+                // Cast a ray to see what we hit
+                const ray = castRay(player.x, player.y, player.angle);
+                
+                // Check if we hit any target
+                for (let i = 0; i < targets.length; i++) {
+                    const target = targets[i];
+                    if (!target.alive) continue;
+                    
+                    // Calculate if ray passed close to target
+                    const dx = target.x - player.x;
+                    const dy = target.y - player.y;
+                    const rayDx = Math.cos(player.angle);
+                    const rayDy = Math.sin(player.angle);
+                    
+                    // Calculate closest point on ray to target
+                    const t = (dx * rayDx + dy * rayDy);
+                    const closestX = player.x + rayDx * t;
+                    const closestY = player.y + rayDy * t;
+                    
+                    // Distance from target to closest point on ray
+                    const distToRay = Math.sqrt(
+                        (target.x - closestX) * (target.x - closestX) + 
+                        (target.y - closestY) * (target.y - closestY)
+                    );
+                    
+                    // Check if target is in front of player and ray passes close enough
+                    if (t > 0 && t < ray.distance && distToRay < 0.3) {
+                        target.health--;
+                        console.log(`HIT! Target ${i + 1}`);
+                        console.log(`Target ${i + 1} hit! Health: ${target.health}`);
+                        
+                        if (target.health <= 0) {
+                            target.alive = false;
+                            console.log(`Target ${i + 1} destroyed!`);
+                        }
+                        break; // Only hit one target per shot
+                    }
+                }
+                
+                setTimeout(() => {
+                    firing = false;
+                }, 200);
+            }
+
+            // Collision
+            if (!isWall(newX, player.y)) player.x = newX;
+            if (!isWall(player.x, newY)) player.y = newY;
+        }
+
+        // Render
+        function render() {
+            const imageData = ctx.createImageData(WIDTH, HEIGHT);
+            const data = imageData.data;
+
+            // Fill ceiling and floor
+            for (let y = 0; y < 300; y++) {
+                for (let x = 0; x < 800; x++) {
+                    const i = (y * 800 + x) * 4;
+                    data[i] = 90; data[i + 1] = 70; data[i + 2] = 50; data[i + 3] = 255; // Ceiling
+                }
+            }
+            for (let y = 300; y < 600; y++) {
+                for (let x = 0; x < 800; x++) {
+                    const i = (y * 800 + x) * 4;
+                    data[i] = 120; data[i + 1] = 85; data[i + 2] = 60; data[i + 3] = 255; // Floor
+                }
+            }
+
+            // Cast rays
+            for (let x = 0; x < WIDTH; x++) {
+                const rayAngle = player.angle - FOV/2 + (FOV * x / WIDTH);
+                const rayResult = castRay(player.x, player.y, rayAngle);
+                const distance = rayResult.distance;
+                const textureX = rayResult.textureX;
+                const isVertical = rayResult.isVertical;
+
+                const correctedDistance = distance * Math.cos(rayAngle - player.angle);
+                const wallHeight = (HEIGHT / correctedDistance) * 0.6;
+                const wallTop = Math.floor((HEIGHT - wallHeight) / 2);
+                const wallBottom = Math.floor(wallTop + wallHeight);
+
+                const baseBrightness = Math.max(30, 180 - distance * 8);
+                const wallBrightness = isVertical ? baseBrightness * 0.75 : baseBrightness;
+
+                for (let y = wallTop; y < wallBottom; y++) {
+                    const textureY = (y - wallTop) / (wallBottom - wallTop);
+                    const textureValue = getBrickTexture(textureX, textureY);
+
+                    const red = Math.floor(wallBrightness * textureValue);
+                    const green = Math.floor(wallBrightness * textureValue * 0.3);
+                    const blue = Math.floor(wallBrightness * textureValue * 0.2);
+
+                    const i = (y * WIDTH + x) * 4;
+                    data[i] = red;
+                    data[i + 1] = green;
+                    data[i + 2] = blue;
+                    data[i + 3] = 255;
+                }
+            }
+
+            ctx.putImageData(imageData, 0, 0);
+        }
+
+        // Draw all targets in 3D
+        function drawTargets() {
+            for (let i = 0; i < targets.length; i++) {
+                const target = targets[i];
+                if (!target.alive) continue;
+                
+                // Calculate relative position to player
+                const relX = target.x - player.x;
+                const relY = target.y - player.y;
+                
+                // Rotate to player's view
+                const cos = Math.cos(-player.angle);
+                const sin = Math.sin(-player.angle);
+                const rotX = relX * cos - relY * sin;
+                const rotY = relX * sin + relY * cos;
+                
+                // Only draw if in front of player
+                if (rotY > 0.1) {
+                    // Calculate screen position
+                    const screenX = 400 + (rotX / rotY) * (400 / Math.tan(FOV / 2));
+                    const screenY = 300; // Center height
+                    
+                    // Only draw if on screen
+                    if (screenX >= 50 && screenX <= 750) {
+                        // Size based on distance
+                        const size = Math.max(15, 60 / rotY);
+                        
+                        // Draw target with different colors based on health
+                        ctx.fillStyle = target.health > 2 ? '#ff0000' : target.health > 1 ? '#ff8800' : '#ffff00';
+                        ctx.strokeStyle = '#000000';
+                        ctx.lineWidth = 3;
+                        
+                        // Target body
+                        ctx.fillRect(screenX - size/2, screenY - size, size, size * 2);
+                        ctx.strokeRect(screenX - size/2, screenY - size, size, size * 2);
+                        
+                        // Target face
+                        ctx.fillStyle = '#ffffff';
+                        ctx.fillRect(screenX - size/4, screenY - size/2, size/2, size/2);
+                        
+                        // Target number and health
+                        ctx.fillStyle = '#000000';
+                        ctx.font = `${Math.max(8, size/3)}px Arial`;
+                        ctx.textAlign = 'center';
+                        ctx.fillText(`${i + 1}`, screenX, screenY - size/4);
+                        ctx.fillText(target.health.toString(), screenX, screenY + size + 20);
+                    }
+                }
+            }
+        }
+
+        // Draw gun
+        function drawGun() {
+            const currentImg = firing ? gun2Img : gunImg;
+            const loaded = firing ? gun2Loaded : gunLoaded;
+
+            if (loaded) {
+                const scale = 0.37;
+                const w = currentImg.width * scale;
+                const h = currentImg.height * scale;
+                const x = 400 - w/2 + gunSway;
+                const y = 600 - h;
+                ctx.drawImage(currentImg, x, y, w, h);
+            } else {
+                // Fallback gun
+                const x = 400 + gunSway;
+                const y = 520;
+                ctx.fillStyle = firing ? '#666' : '#444';
+                ctx.fillRect(x - 25, y, 50, 20);
+                ctx.fillStyle = '#000';
+                ctx.fillRect(x - 30, y + 5, 60, 10);
+            }
+        }
+
+        // Game loop
+        function gameLoop() {
+            update();
+            render();
+            drawTargets();    // Draw all 5 stationary targets
+            drawGun();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Input
+        document.addEventListener('keydown', e => keys[e.code] = true);
+        document.addEventListener('keyup', e => keys[e.code] = false);
+
+        // Start
+        gameLoop();
+    </script>
+</body>
+</html>
